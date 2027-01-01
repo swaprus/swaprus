@@ -18,7 +18,7 @@ SwapRus is a UK marketplace where members can buy, sell, or swap almost anything
 - Source control: this repository.
 
 Deployed backend:
-- `swaprus-api` v12: Wix member identity bridge, support ticket creation, private conversations/messages, swap offers, and secure bump balance/purchase/monthly-grant/use actions.
+- `swaprus-api` v12: Wix member identity bridge, support ticket creation, private conversations/messages, swap offers, secure bump balance/purchase/monthly-grant/use actions, and deduplicated new-member signup alerts.
 - `swaprus-support` v6: member support history/replies and owner-only support inbox/reply/status actions.
 
 The deployed Edge Function source is stored under `supabase/functions/`. Keep repository source and deployed versions in sync.
