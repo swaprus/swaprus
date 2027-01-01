@@ -5,14 +5,16 @@ const SITE_ORIGIN = "https://www.swaprus.co.uk";
 const supabase = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { autoRefreshToken: false, persistSession: false } });
 const corsHeaders = { "Access-Control-Allow-Origin": SITE_ORIGIN, "Access-Control-Allow-Headers": "authorization, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS", "Vary": "Origin" };
 function reply(data: unknown, status = 200) { return new Response(JSON.stringify(data), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } }); }
+class HttpError extends Error { constructor(message: string, readonly status: number) { super(message); } }
+class AuthenticationError extends HttpError { constructor(message: string) { super(message, 401); } }
 
-async function notifySwapRusAdmin(subject: string, textBody: string) {
+async function notifySwapRusAdmin(subject: string, textBody: string, idempotencyKey?: string) {
   const apiKey = Deno.env.get("RESEND_API_KEY");
   if (!apiKey) { console.error("RESEND_API_KEY is not configured."); return false; }
   try {
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
-      headers: { Authorization: "Bearer " + apiKey, "Content-Type": "application/json" },
+      headers: { Authorization: "Bearer " + apiKey, "Content-Type": "application/json", ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}) },
       body: JSON.stringify({ from: "SwapRus <notifications@swaprus.co.uk>", to: ["jdmayo@swaprus.co.uk"], subject, text: textBody })
     });
     if (!response.ok) { console.error("Resend failed:", response.status, await response.text()); return false; }
@@ -20,7 +22,17 @@ async function notifySwapRusAdmin(subject: string, textBody: string) {
   } catch (error) { console.error("Resend error:", error); return false; }
 }
 
-async function createLocalProfile(wixMemberId: string, displayName = "SwapRus member") {
+async function notifyNewMember(wixMemberId: string, displayName: string, loginEmail?: string, createdDate?: string) {
+  const createdAt = Date.parse(createdDate ?? "");
+  if (!Number.isFinite(createdAt) || createdAt < Date.now() - 7 * 24 * 60 * 60 * 1000 || createdAt > Date.now() + 60_000) return;
+  const { error } = await supabase.from("member_signup_notifications").insert({ wix_member_id: wixMemberId });
+  if (error?.code === "23505") return;
+  if (error) throw error;
+  const sent = await notifySwapRusAdmin("New member joined SwapRus", "A new approved member has joined SwapRus.\n\nName: " + displayName + "\nEmail: " + (loginEmail ?? "Not provided by Wix") + "\nJoined: " + createdDate + "\n\nAdmin inbox: https://www.swaprus.co.uk/support-admin.html", "swaprus-member-signup-" + wixMemberId);
+  if (!sent) await supabase.from("member_signup_notifications").delete().eq("wix_member_id", wixMemberId);
+}
+
+async function createLocalProfile(wixMemberId: string, displayName = "SwapRus member", member?: { loginEmail?: string; createdDate?: string }) {
   const { data: existing, error } = await supabase.from("profiles").select("id").eq("wix_member_id", wixMemberId).maybeSingle();
   if (error) throw error;
   if (existing) return existing.id;
@@ -41,29 +53,32 @@ async function createLocalProfile(wixMemberId: string, displayName = "SwapRus me
   }
   const { error: profileError } = await supabase.from("profiles").upsert({ id: userId, wix_member_id: wixMemberId, display_name: displayName }, { onConflict: "id" });
   if (profileError) throw profileError;
+  await notifyNewMember(wixMemberId, displayName, member?.loginEmail, member?.createdDate);
   return userId;
 }
 
 async function getIdentity(req: Request) {
   const token = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
-  if (!token) throw new Error("Sign in to SwapRus first.");
+  if (!token) throw new AuthenticationError("Sign in to SwapRus first.");
   const response = await fetch("https://www.wixapis.com/members/v1/members/my?fieldsets=FULL", { headers: { Authorization: token } });
-  if (!response.ok) throw new Error("Your SwapRus login could not be verified. Please sign in again.");
+  if (!response.ok) throw new AuthenticationError("Your SwapRus login could not be verified. Please sign in again.");
   const member = (await response.json()).member;
   const wixMemberId = member?._id ?? member?.id;
-  if (!wixMemberId || member.status !== "APPROVED") throw new Error("An approved SwapRus member account is required.");
-  const id = await createLocalProfile(wixMemberId, member.profile?.nickname ?? "SwapRus member");
+  if (!wixMemberId || member.status !== "APPROVED") throw new AuthenticationError("An approved SwapRus member account is required.");
+  const id = await createLocalProfile(wixMemberId, member.profile?.nickname ?? "SwapRus member", member);
   return { id, wixMemberId, wixToken: token };
 }
 
 async function getListing(listingId: string, token: string) {
-  if (!listingId || listingId.length > 128) throw new Error("A valid listing is required.");
+  if (!listingId || listingId.length > 128) throw new HttpError("A valid listing is required.", 400);
   const url = new URL(`https://www.wixapis.com/wix-data/v2/items/${encodeURIComponent(listingId)}`);
   url.searchParams.set("dataCollectionId", "SwapListings");
   const response = await fetch(url, { headers: { Authorization: token } });
-  if (!response.ok) throw new Error("The listing could not be verified.");
+  if (response.status === 401 || response.status === 403) throw new AuthenticationError("Your SwapRus login could not be verified. Please sign in again.");
+  if (response.status === 404) throw new HttpError("The listing could not be verified.", 404);
+  if (!response.ok) throw new Error("Wix listing service is temporarily unavailable.");
   const item = (await response.json())?.dataItem?.data;
-  if (!item?._owner) throw new Error("The listing owner could not be verified.");
+  if (!item?._owner) throw new HttpError("The listing owner could not be verified.", 404);
   return item;
 }
 
@@ -311,6 +326,8 @@ Deno.serve(async (req: Request) => {
 
     return reply({ error: "Unknown action." }, 400);
   } catch (error) {
-    return reply({ error: error instanceof Error ? error.message : "Request failed." }, 401);
+    console.error("SwapRus API error:", error);
+    if (error instanceof HttpError) return reply({ error: error.message }, error.status);
+    return reply({ error: "Something went wrong. Please try again." }, 500);
   }
 });
