@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Join or sign in | SwapRus</title>
+<meta name="description" content="Create your free SwapRus account or sign in securely.">
+<link rel="stylesheet" href="/site.css">
+<meta name="robots" content="noindex,nofollow">
+</head>
+<body>
+<header><div class="wrap nav"><a class="brand" href="/">Swap<span>Rus</span><i>✦</i></a><nav class="links"><a href="/listings.html">Browse items</a><a href="/plans.html">Membership</a></nav></div></header>
+<main class="narrow">
+<p class="eyebrow">YOUR SWAPRUS ACCOUNT</p>
+<h1>Welcome to SwapRus</h1>
+<div class="panel">
+<p>Sign in or create your free account using our secure Wix account service.</p>
+<button id="continueLogin" class="primary" type="button">Continue to sign in / create account →</button>
+<p class="error" id="loginError" role="alert"></p>
+<p class="fine">Wix securely handles your password and account verification. SwapRus never sees your password.</p>
+<div class="panel" id="signupUpgrade" style="border:2px solid #ded7ff;background:linear-gradient(135deg,#f5f1ff,#fff4f7)">
+<p class="eyebrow">WANT MORE FROM SWAPRUS?</p>
+<h2>Upgrade to SwapRus Plus</h2>
+<p>Join the marketplace for free, or choose SwapRus Plus for £3 a month and get 15 listing bumps included every billing month.</p>
+<a class="primary" href="/plans.html">View Plus and upgrade →</a>
+<p class="fine">You can create your free account first and upgrade whenever you are ready. Membership checkout is handled securely by Wix.</p>
+</div>
+</div>
+</main>
+<footer><div class="wrap foot"><a class="brand" href="/">Swap<span>Rus</span><i>✦</i></a><span>Buy. Sell. Swap. Give things another life.</span><span>© 2027 SwapRus</span></div><span class="footer-help-links"><a href="/help.html">Help Centre</a> · <a href="/faq.html">FAQs</a></span><span class="footer-help-links"><a href="/help.html">Help Centre</a> · <a href="/faq.html">FAQs</a> · <a href="/contact.html">Contact support</a></span></footer>
+<script type="module">
+import { startHostedLogin, completeHostedLogin } from "/js/wix/auth.js";
+const button = document.querySelector("#continueLogin");
+const error = document.querySelector("#loginError");
+const params = new URLSearchParams(location.search);
+const requested = params.get("returnTo") || "/profile.html";
+const safe = requested.startsWith("/") && !requested.startsWith("//") ? requested : "/profile.html";
+button.addEventListener("click", async () => {
+  button.disabled = true;
+  error.textContent = "";
+  try {
+    const url = await startHostedLogin(safe);
+    location.assign(url);
+  } catch (e) {
+    error.textContent = e instanceof Error ? e.message : "Could not start secure sign in.";
+    button.disabled = false;
+  }
+});
+if (location.hash.includes("code=") || location.hash.includes("error=")) {
+  button.disabled = true;
+  button.textContent = "Finishing secure sign in…";
+  try {
+    const destination = await completeHostedLogin();
+    if (destination) location.replace(destination);
+  } catch (e) {
+    error.textContent = e instanceof Error ? e.message : "Sign in could not be completed.";
+    button.disabled = false;
+    button.textContent = "Try again →";
+  }
+}
+</script>
+</body>
+</html>
