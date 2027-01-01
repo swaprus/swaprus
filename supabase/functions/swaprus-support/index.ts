@@ -14,14 +14,15 @@ const headers = {
 function send(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { ...headers, "Content-Type": "application/json" } });
 }
+class AuthenticationError extends Error {}
 async function identity(req: Request) {
   const token = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
-  if (!token) throw new Error("Sign in to SwapRus first.");
+  if (!token) throw new AuthenticationError("Sign in to SwapRus first.");
   const response = await fetch("https://www.wixapis.com/members/v1/members/my?fieldsets=FULL", { headers: { Authorization: token } });
-  if (!response.ok) throw new Error("Your SwapRus login could not be verified. Sign in again.");
+  if (!response.ok) throw new AuthenticationError("Your SwapRus login could not be verified. Sign in again.");
   const member = (await response.json()).member;
   const wixId = member?._id ?? member?.id;
-  if (!wixId || member.status !== "APPROVED") throw new Error("An approved SwapRus member account is required.");
+  if (!wixId || member.status !== "APPROVED") throw new AuthenticationError("An approved SwapRus member account is required.");
   const { data: existing, error } = await db.from("profiles").select("id").eq("wix_member_id", wixId).maybeSingle();
   if (error) throw error;
   let userId = existing?.id;
@@ -41,21 +42,32 @@ async function identity(req: Request) {
       id: userId, wix_member_id: wixId, display_name: member.profile?.nickname ?? "SwapRus member"
     }, { onConflict: "id" });
     if (profileError) throw profileError;
+    await notifyNewMember(wixId, member.profile?.nickname ?? "SwapRus member", member.loginEmail, member.createdDate);
   }
   return { id: userId!, token, wixId };
 }
-async function notifySwapRusAdmin(subject: string, textBody: string) {
+async function notifySwapRusAdmin(subject: string, textBody: string, idempotencyKey?: string) {
   const apiKey = Deno.env.get("RESEND_API_KEY");
   if (!apiKey) { console.error("RESEND_API_KEY is not configured; admin notification skipped."); return false; }
   try {
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
-      headers: { Authorization: "Bearer " + apiKey, "Content-Type": "application/json" },
+      headers: { Authorization: "Bearer " + apiKey, "Content-Type": "application/json", ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}) },
       body: JSON.stringify({ from: "SwapRus <notifications@swaprus.co.uk>", to: ["jdmayo@swaprus.co.uk"], subject, text: textBody })
     });
     if (!response.ok) { console.error("Resend admin notification failed:", response.status, await response.text()); return false; }
     return true;
   } catch (error) { console.error("Resend admin notification error:", error); return false; }
+}
+
+async function notifyNewMember(wixMemberId: string, displayName: string, loginEmail?: string, createdDate?: string) {
+  const createdAt = Date.parse(createdDate ?? "");
+  if (!Number.isFinite(createdAt) || createdAt < Date.now() - 7 * 24 * 60 * 60 * 1000 || createdAt > Date.now() + 60_000) return;
+  const { error } = await db.from("member_signup_notifications").insert({ wix_member_id: wixMemberId });
+  if (error?.code === "23505") return;
+  if (error) throw error;
+  const sent = await notifySwapRusAdmin("New member joined SwapRus", "A new approved member has joined SwapRus.\n\nName: " + displayName + "\nEmail: " + (loginEmail ?? "Not provided by Wix") + "\nJoined: " + createdDate + "\n\nAdmin inbox: https://www.swaprus.co.uk/support-admin.html", "swaprus-member-signup-" + wixMemberId);
+  if (!sent) await db.from("member_signup_notifications").delete().eq("wix_member_id", wixMemberId);
 }
 
 async function adminAllowed(value: string) {
@@ -166,6 +178,8 @@ Deno.serve(async (req: Request) => {
     if (!data) return send({ error: "Support request not found." }, 404);
     return send({ ticket: data });
   } catch (error) {
-    return send({ error: error instanceof Error ? error.message : "Request failed." }, 401);
+    console.error("SwapRus support API error:", error);
+    if (error instanceof AuthenticationError) return send({ error: error.message }, 401);
+    return send({ error: "Something went wrong. Please try again." }, 500);
   }
 });
