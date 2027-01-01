@@ -32,27 +32,75 @@ async function notifyNewMember(wixMemberId: string, displayName: string, loginEm
   if (!sent) await supabase.from("member_signup_notifications").delete().eq("wix_member_id", wixMemberId);
 }
 
-async function createLocalProfile(wixMemberId: string, displayName = "SwapRus member", member?: { loginEmail?: string; createdDate?: string }) {
-  const { data: existing, error } = await supabase.from("profiles").select("id").eq("wix_member_id", wixMemberId).maybeSingle();
+async function findLocalProfile(wixMemberId: string) {
+  const { data, error } = await supabase.from("profiles")
+    .select("id").eq("wix_member_id", wixMemberId).maybeSingle();
   if (error) throw error;
-  if (existing) return existing.id;
+  return data?.id ?? null;
+}
+
+async function findAuthUserId(email: string) {
+  for (let page = 1; page <= 20; page++) {
+    const { data, error } = await supabase.auth.admin.listUsers({ page, perPage: 1000 });
+    if (error) throw error;
+    const user = data.users.find((u) => u.email === email);
+    if (user) return user.id;
+    if (data.users.length < 1000) break;
+  }
+  return null;
+}
+
+async function createLocalProfile(wixMemberId: string, displayName = "SwapRus member", member?: { loginEmail?: string; createdDate?: string }) {
+  const existingId = await findLocalProfile(wixMemberId);
+  if (existingId) return existingId;
+
   const email = `${wixMemberId}@members.swaprus.invalid`;
   const created = await fetch(`${SUPABASE_URL}/auth/v1/admin/users`, {
     method: "POST",
     headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password: `${crypto.randomUUID()}Aa9!${crypto.randomUUID()}`, email_confirm: true, user_metadata: { display_name: displayName } })
+    body: JSON.stringify({
+      email,
+      password: `${crypto.randomUUID()}Aa9!${crypto.randomUUID()}`,
+      email_confirm: true,
+      user_metadata: { display_name: displayName }
+    })
   });
+
   let userId: string;
-  if (created.ok) userId = (await created.json()).id;
-  else {
-    const { data: users, error: listError } = await supabase.auth.admin.listUsers({ page: 1, perPage: 1000 });
-    if (listError) throw listError;
-    const user = users.users.find((u) => u.email === email);
-    if (!user) throw new Error("Could not initialise the member profile.");
-    userId = user.id;
+  if (created.ok) {
+    userId = (await created.json()).id;
+  } else {
+    // Another request may have created the profile while this request was creating the Auth user.
+    const concurrentProfileId = await findLocalProfile(wixMemberId);
+    if (concurrentProfileId) return concurrentProfileId;
+
+    // Auth may have created the user even if the response was lost, or this may be a duplicate.
+    const existingAuthUserId = await findAuthUserId(email);
+    if (existingAuthUserId) {
+      userId = existingAuthUserId;
+    } else {
+      const failureText = await created.text();
+      let failureCode = "unknown";
+      try {
+        const detail = JSON.parse(failureText);
+        failureCode = String(detail.code ?? detail.error ?? "unknown").slice(0, 80);
+      } catch {}
+      console.error("Supabase Auth member creation failed:", created.status, failureCode);
+      throw new Error("Could not initialise the member profile.");
+    }
   }
-  const { error: profileError } = await supabase.from("profiles").upsert({ id: userId, wix_member_id: wixMemberId, display_name: displayName }, { onConflict: "id" });
-  if (profileError) throw profileError;
+
+  const { error: profileError } = await supabase.from("profiles").upsert(
+    { id: userId, wix_member_id: wixMemberId, display_name: displayName },
+    { onConflict: "id" }
+  );
+  if (profileError) {
+    // A concurrent request may have won the unique wix_member_id insert.
+    const concurrentProfileId = await findLocalProfile(wixMemberId);
+    if (concurrentProfileId) return concurrentProfileId;
+    throw profileError;
+  }
+
   await notifyNewMember(wixMemberId, displayName, member?.loginEmail, member?.createdDate);
   return userId;
 }
