@@ -31,6 +31,16 @@ The deployed Edge Function source is stored under `supabase/functions/`. Keep re
 - Keep private conversations and support tickets private to their participants.
 - CotswoldPartyCO is a separate business/site and must not be changed while working on SwapRus.
 
+## Wix Headless website source
+
+The current Wix-hosted website source is mirrored in this repository:
+- Root `.html` files and `site.css` are the published page layer.
+- `js/wix/` contains the Wix Headless browser modules.
+- `wix.config.json` identifies the existing Wix site and app.
+- `npm run check` validates inline scripts, Wix browser modules, and local page links; GitHub Actions runs it on pushes and pull requests.
+
+**Publishing note:** a GitHub push does not automatically deploy to Wix. Publish changed static files to the same Wix site using the Wix Headless upload workflow; never create a second site.
+
 ## Repository map
 - `supabase/functions/swaprus-api/index.ts` — deployed marketplace API.
 - `supabase/functions/swaprus-support/index.ts` — deployed support/admin API.
